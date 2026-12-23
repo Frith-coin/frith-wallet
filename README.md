@@ -27,6 +27,9 @@ the highlighted parts of the address with the person you are paying.
 The wallet tells you when you pay an address for the first time, and warns you when one looks
 like an address you paid before but isn't the same.
 
+The wallet is free. Each payment has a small network fee, which goes to the miner who puts it in
+a block. It is 0.001 coin, and at most 0.05 when the network is busy. The wallet sets it for you.
+
 ## Get paid
 
 Copy your address from "Receive". The full address is long. Publish it once, for a small fee, to
