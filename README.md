@@ -4,7 +4,7 @@ Hold, send and receive Frith. The wallet for Windows and Linux.
 
 ![The wallet's overview, with sample figures](docs/overview.png)
 
-Not independently audited. Use it with test coins only.
+Not independently audited. Don't keep more in it than you can afford to lose.
 
 ## Start
 
@@ -75,8 +75,7 @@ The wallet tries bridges by itself. To use your own, add them to `bridges.txt`, 
 
 ## Files
 
-Your wallet is `wallet.key` in `%APPDATA%\Frith` or `~/.frith`, encrypted with your password. On
-the test network the folder is `Frith-test` or `.frith-test`.
+Your wallet is `wallet.key` in `%APPDATA%\Frith` or `~/.frith`, encrypted with your password.
 
 ## Report a problem
 
