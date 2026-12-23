@@ -8,6 +8,9 @@ Not independently audited. Use it with test coins only.
 
 ## Start
 
+Download it from [Releases](https://github.com/Frith-coin/frith-wallet/releases), unpack it and keep the
+files together.
+
 1. Open `frith-wallet.exe` on Windows, or run `./frith-wallet` on Linux.
 2. Choose a password.
 3. Write the 36 secret words on paper.
