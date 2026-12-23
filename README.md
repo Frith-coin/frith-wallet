@@ -1,29 +1,53 @@
 # frith-wallet
 
-The Frith wallet for Windows and Linux. Not independently audited.
+Hold, send and receive Frith. The wallet for Windows and Linux.
 
-## Run
+![The wallet's overview, with sample figures](docs/overview.png)
 
-Windows: open `frith-wallet.exe`. Linux: `./frith-wallet`.
+Not independently audited. Use it with test coins only.
 
-Choose a password and write the 36 secret words on paper. Anyone with the words can take your
-coins, and without them a lost computer means lost coins. Nobody from Frith will ask for them.
+## Start
 
-Payments can't be undone. Before sending, compare the first and last groups of the address
-with the person you are paying.
+1. Open `frith-wallet.exe` on Windows, or run `./frith-wallet` on Linux.
+2. Choose a password.
+3. Write the 36 secret words on paper.
 
-To restore a wallet, choose "Restore from secret words". The first four letters of each word
-are enough.
+Anyone with the words can take your coins, and without them a lost computer means lost coins.
+Nobody from Frith will ever ask for them.
+
+The wallet connects through Tor by itself. The first start takes a little longer.
+
+## Pay someone
+
+Paste the address, enter the amount and check the payment. Payments can't be undone, so compare
+the highlighted parts of the address with the person you are paying.
+
+![The wallet warns that an address only looks like one paid before](docs/lookalike.png)
+
+The wallet tells you when you pay an address for the first time, and warns you when one looks
+like an address you paid before but isn't the same.
+
+## Get paid
+
+Copy your address from "Receive". The full address is long. Publish it once, for a small fee, to
+get a short one.
+
+A new payment shows how many blocks it has. It is final after ten or more.
+
+## Restore a wallet
+
+Choose "Restore from secret words". The first four letters of each word are enough.
 
 ## Exchange wallet
 
 Exchanges only accept deposits from an exchange wallet. Tick "Exchange wallet" when you make
-one; it can't be changed later. Only the exchange you pay sees who sent the coins.
+one; it can't be changed later. Only the exchange you pay sees which wallet sent the coins. Keep
+your savings in an ordinary wallet.
 
 ## Files
 
-`%APPDATA%\Frith` or `~/.frith`; on the test network `Frith-test` or `.frith-test`. Your
-wallet is `wallet.key`, encrypted with your password.
+Your wallet is `wallet.key` in `%APPDATA%\Frith` or `~/.frith`, encrypted with your password. On
+the test network the folder is `Frith-test` or `.frith-test`.
 
 ## Build
 
