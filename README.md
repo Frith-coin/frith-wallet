@@ -28,7 +28,9 @@ The wallet tells you when you pay an address for the first time, and warns you w
 like an address you paid before but isn't the same.
 
 The wallet is free. Each payment has a small network fee, which goes to the miner who puts it in
-a block. It is 0.001 coin, and at most 0.05 when the network is busy. The wallet sets it for you.
+a block. It is 0.001 coin. When the network is busy the wallet offers more by itself, at most
+0.05. You can pay more to go first, and speed up a payment that is still waiting. Speeding up
+never pays twice.
 
 ## Get paid
 

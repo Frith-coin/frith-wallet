@@ -122,6 +122,13 @@ enum Msg {
     Status(Answer),
     Received(Answer),
     Paid(Answer),
+    /// Payments that no block has yet.
+    Sending(Answer),
+    /// Makes such a payment again, at a higher fee.
+    Faster(String),
+    Again(Answer),
+    /// Reviews the payment again with this fee.
+    Fee(u64),
     /// Whether the short address is published, asked now and then.
     Listed(Answer),
     Go(Page),
@@ -179,11 +186,15 @@ struct Wallet {
     received: Vec<Value>,
     /// Payments it made, newest first.
     paid: Vec<Value>,
+    /// Payments it made that no block has yet, newest first.
+    sending: Vec<Value>,
     page: Page,
     to: String,
     amount: String,
     preview: Option<Value>,
     sent: Option<String>,
+    /// The payment just made waits here, because the network is full.
+    held: bool,
     address: String,
     published: Option<bool>,
     copied: Option<&'static str>,
@@ -404,11 +415,13 @@ impl Wallet {
             status: None,
             received: vec![],
             paid: vec![],
+            sending: vec![],
             page: Page::Overview,
             to: String::new(),
             amount: String::new(),
             preview: None,
             sent: None,
+            held: false,
             address: String::new(),
             published: None,
             copied: None,
@@ -776,6 +789,7 @@ impl Wallet {
                 {
                     tasks.push(ask(&self.dir, &["received", "0"], Msg::Received));
                     tasks.push(ask(&self.dir, &["sent", "0"], Msg::Paid));
+                    tasks.push(ask(&self.dir, &["sending"], Msg::Sending));
                 }
                 if self.published != Some(true)
                     && self.status.is_some()
@@ -799,6 +813,34 @@ impl Wallet {
                 self.paid = list;
             }
             Msg::Paid(_) => {}
+            Msg::Sending(Ok(Value::Array(mut list))) => {
+                list.reverse();
+                self.sending = list;
+            }
+            Msg::Sending(_) => {}
+            Msg::Faster(id) => {
+                self.error = None;
+                self.busy = true;
+                return ask(&self.dir, &["faster", &id], Msg::Again);
+            }
+            Msg::Again(r) => {
+                self.busy = false;
+                match r {
+                    Ok(v) => {
+                        self.preview = Some(v);
+                        self.sent = None;
+                        self.page = Page::Send;
+                    }
+                    Err(e) => self.error = Some(sentence(&e)),
+                }
+            }
+            Msg::Fee(fee) => {
+                self.error = None;
+                self.busy = true;
+                let (to, amount) = (self.to.trim().to_string(), self.amount.trim().to_string());
+                let words = ["pay", &to, &amount, "fee", &coins(fee)];
+                return ask(&self.dir, &words, Msg::Previewed);
+            }
             Msg::Listed(Ok(v)) => self.published = v["published"].as_bool(),
             Msg::Listed(Err(_)) => {}
             Msg::Published(Ok(v)) => {
@@ -831,7 +873,16 @@ impl Wallet {
                     Err(e) => self.error = Some(sentence(&e)),
                 }
             }
-            Msg::Change => self.preview = None,
+            Msg::Change => {
+                // An empty form after a faster payment would invite paying a second time.
+                if self
+                    .preview
+                    .take()
+                    .is_some_and(|p| p["replaces"].is_string())
+                {
+                    self.page = Page::Activity;
+                }
+            }
             Msg::Send => {
                 let Some(code) = self.preview.as_ref().and_then(|p| p["code"].as_str()) else {
                     return Task::none();
@@ -845,6 +896,7 @@ impl Wallet {
                 match r {
                     Ok(v) => {
                         self.sent = Some(v["sent"][0].as_str().unwrap_or("").to_string());
+                        self.held = v["waits_for_room"].as_bool() == Some(true);
                         // It may have paid another exchange than the file was made for.
                         self.shared = None;
                         self.preview = None;
@@ -1455,6 +1507,7 @@ impl Wallet {
         column![
             text("Activity").size(HEAD),
             Space::new().height(8),
+            self.error_line(),
             self.payments(300),
         ]
         .spacing(10)
@@ -1464,7 +1517,11 @@ impl Wallet {
     /// The newest `most` payments in and out.
     fn payments(&self, most: usize) -> Element<'_, Msg> {
         let mut col = column![].spacing(10);
-        if self.received.is_empty() && self.paid.is_empty() {
+        for s in self.sending.iter().take(most) {
+            col = col.push(self.sending_row(s));
+        }
+        let most = most.saturating_sub(self.sending.len());
+        if self.received.is_empty() && self.paid.is_empty() && self.sending.is_empty() {
             col = col.push(text("No payments yet").size(BODY).color(SLATE_SOFT));
         }
         let (mut out, mut into) = (self.paid.iter().peekable(), self.received.iter().peekable());
@@ -1478,6 +1535,51 @@ impl Wallet {
             col = col.push(row);
         }
         col.into()
+    }
+
+    /// A payment that no block has yet, with the way to help it along when others are ahead.
+    fn sending_row<'a>(&self, r: &Value) -> Element<'a, Msg> {
+        let ahead = number(r, "blocks_before");
+        let (what, state, help) = match r["state"].as_str() {
+            Some("waiting") if ahead == 0 => ("Sending", "waiting for a block", None),
+            Some("waiting") => ("Sending", "the network is busy", Some("Speed up")),
+            Some("held") => ("Waiting to send", "the network is full", Some("Speed up")),
+            _ => (
+                "Not sent",
+                "coins are back in this wallet",
+                Some("Send again"),
+            ),
+        };
+        let what = match r["publishes"].as_bool() {
+            Some(true) => format!("{what}: address"),
+            _ => what.to_string(),
+        };
+        let help = help.filter(|_| r["amount"].is_u64());
+        let id = r["tx"].as_str().unwrap_or_default().to_string();
+        let end: Element<'a, Msg> = match help {
+            Some(label) => button(text(label).size(BODY))
+                .padding([4, 12])
+                .style(secondary)
+                .on_press_maybe((!self.busy).then_some(Msg::Faster(id)))
+                .into(),
+            None => text(format!("fee {}", coins(number(r, "fee"))))
+                .size(BODY)
+                .color(SLATE_SOFT)
+                .into(),
+        };
+        let amount = match number(r, "amount") {
+            0 => "0".to_string(),
+            v => format!("-{}", coins(v)),
+        };
+        row![
+            text(amount).font(MONO).size(LEAD).width(170),
+            column![text(what).size(BODY), text(state).size(SMALL).color(OCHRE),]
+                .width(Length::Fill),
+            container(end).width(150),
+        ]
+        .spacing(16)
+        .align_y(iced::Alignment::Center)
+        .into()
     }
 
     fn sent_row<'a>(&self, r: &Value) -> Element<'a, Msg> {
@@ -1510,8 +1612,15 @@ impl Wallet {
             return self.waiting();
         }
         if let Some(id) = &self.sent {
+            let head = match self.held {
+                true => "Waiting to send",
+                false => "Payment sent",
+            };
+            let full = "The network is full. The payment goes out when there is room, as long as \
+                        this wallet is open.";
             return column![
-                text("Payment sent").size(HEAD),
+                text(head).size(HEAD),
+                self.held.then(|| text(full).size(BODY)),
                 text(format!("Transaction {id}"))
                     .font(MONO)
                     .size(SMALL)
@@ -1617,6 +1726,33 @@ impl Wallet {
         for w in warnings {
             col = col.push(container(text(w).size(BODY)).padding(14).style(caution));
         }
+        let (ahead, fee, next) = (
+            number(p, "blocks_before"),
+            number(p, "fee"),
+            number(p, "next_fee"),
+        );
+        let full = p["waits_for_room"].as_bool() == Some(true);
+        if ahead > 0 || full {
+            let queue = match full {
+                true => "The network is full. This payment waits until there is room.",
+                false => "The network is busy. This payment may take longer than usual.",
+            };
+            let mut busy = column![text(queue).size(BODY)].spacing(10);
+            // A faster payment already leads the queue at its own fee.
+            if next > fee && p["replaces"].is_null() && !to.is_empty() {
+                busy = busy.push(
+                    button(text(format!("Use a higher fee: {}", coins(next))).size(BODY))
+                        .padding([4, 12])
+                        .style(secondary)
+                        .on_press_maybe((!self.busy).then_some(Msg::Fee(next))),
+                );
+            }
+            col = col.push(container(busy).padding(14).style(caution));
+        }
+        if p["replaces"].is_string() {
+            let once = "This replaces the waiting payment. You pay only once.";
+            col = col.push(text(once).size(BODY));
+        }
         if p["tells_exchange_sender"].as_bool() == Some(true) {
             col = col.push(
                 container(text("The exchange will see this came from you.").size(BODY))
@@ -1630,10 +1766,13 @@ impl Wallet {
                     .padding([8, 18])
                     .style(primary)
                     .on_press_maybe((!self.busy).then_some(Msg::Send)),
-                button(text("Change payment"))
-                    .padding([8, 18])
-                    .style(secondary)
-                    .on_press(Msg::Change),
+                button(text(match p["replaces"].is_string() {
+                    true => "Cancel",
+                    false => "Change payment",
+                }))
+                .padding([8, 18])
+                .style(secondary)
+                .on_press(Msg::Change),
             ]
             .spacing(12),
         )
@@ -2462,8 +2601,98 @@ mod tests {
         found
     }
 
-    /// Several wallets on one computer: each has its own folder, words and password, none
-    /// opens with another's, and adding one leaves the others' files as they were.
+    /// Every state of a payment that no block has yet, and the buttons that help it along.
+    #[test]
+    fn waiting_payments_are_shown_and_can_be_sped_up() {
+        let mut w = opened();
+        let shows = |w: &Wallet, text: &str| {
+            let mut ui = Simulator::with_size(settings(), SIZE, w.view());
+            ui.find(text.to_string()).is_ok()
+        };
+        let row = |tx: &str, state: &str, blocks: Option<u64>| {
+            json!({
+                "tx": tx.repeat(48), "amount": 700_000_000, "fee": 5_000_000, "time": 1,
+                "publishes": false, "state": state, "blocks_before": blocks,
+            })
+        };
+        let list = |rows: Vec<Value>| Msg::Sending(Ok(Value::Array(rows)));
+        w.page = Page::Activity;
+        let _ = w.update(list(vec![row("aa", "waiting", Some(0))]));
+        assert!(shows(&w, "waiting for a block") && !shows(&w, "Speed up"));
+        let _ = w.update(list(vec![row("aa", "waiting", Some(4))]));
+        assert!(shows(&w, "the network is busy") && shows(&w, "Speed up"));
+        let _ = w.update(list(vec![row("aa", "held", None)]));
+        assert!(shows(&w, "Waiting to send") && shows(&w, "Speed up"));
+        let _ = w.update(list(vec![row("aa", "dropped", None)]));
+        assert!(shows(&w, "Not sent") && shows(&w, "Send again"));
+        // One signed elsewhere cannot be made again here.
+        let mut foreign = row("aa", "held", None);
+        foreign["amount"] = Value::Null;
+        let _ = w.update(list(vec![foreign]));
+        assert!(!shows(&w, "Speed up"));
+        let _ = w.update(list(vec![
+            row("aa", "dropped", None),
+            row("bb", "held", None),
+            row("cc", "waiting", Some(4)),
+            row("dd", "waiting", Some(0)),
+        ]));
+        assert_eq!(w.sending[0]["tx"], "dd".repeat(48), "newest first");
+        draw(&w, "activity-waiting");
+        let _ = w.update(Msg::Sending(Err("no answer".into())));
+        assert!(w.sending.len() == 4 && w.error.is_none());
+
+        // Speeding up goes through the same review as every payment.
+        let _ = w.update(list(vec![row("cc", "waiting", Some(4))]));
+        assert!(!press(&mut w, "Speed up").is_empty() && w.busy);
+        let to = Secrets::generate().address().unwrap();
+        let preview = |fee: u64, ahead: u64, full: bool, replaces: Option<&str>| {
+            json!({
+                "code": "6be41662", "fee": fee, "total": 700_000_000 + fee, "next_fee": 9_000_000,
+                "blocks_before": ahead, "waits_for_room": full, "replaces": replaces,
+                "tells_exchange_sender": false,
+                "to": [{
+                    "address": to.to_string(), "short": to.short().to_string(),
+                    "amount": 700_000_000, "exchange": false, "paid_before": 1,
+                }],
+            })
+        };
+        let _ = w.update(Msg::Again(Err("not enough".into())));
+        assert!(shows(&w, "Not enough.") && !w.busy, "{:?}", w.error);
+        press(&mut w, "Speed up");
+        let _ = w.update(Msg::Again(Ok(preview(10_000_000, 0, false, Some("cc")))));
+        let once = "This replaces the waiting payment. You pay only once.";
+        assert!(w.page == Page::Send && shows(&w, once));
+        draw(&w, "review-faster");
+        press(&mut w, "Cancel");
+        assert!(w.page == Page::Activity && w.preview.is_none());
+        let _ = w.update(Msg::Again(Ok(preview(10_000_000, 0, false, Some("cc")))));
+        press(&mut w, "Send payment");
+        assert!(w.busy);
+        let _ = w.update(Msg::Sent(Ok(
+            json!({"sent": ["ee".repeat(48)], "waits_for_room": false}),
+        )));
+        assert!(shows(&w, "Payment sent"));
+        press(&mut w, "New payment");
+
+        // A busy network: the review says so, and offers the fee that leads the queue.
+        (w.to, w.amount) = (to.to_string(), "7".into());
+        let _ = w.update(Msg::Previewed(Ok(preview(5_000_000, 3, false, None))));
+        let busy = "The network is busy. This payment may take longer than usual.";
+        assert!(shows(&w, busy));
+        draw(&w, "review-busy");
+        assert!(!press(&mut w, "Use a higher fee: 0.09000000").is_empty() && w.busy);
+        let _ = w.update(Msg::Previewed(Ok(preview(9_000_000, 0, false, None))));
+        assert!(!shows(&w, "Use a higher fee: 0.09000000"));
+        let full = "The network is full. This payment waits until there is room.";
+        let _ = w.update(Msg::Previewed(Ok(preview(5_000_000, 5, true, None))));
+        assert!(shows(&w, full));
+        press(&mut w, "Send payment");
+        let _ = w.update(Msg::Sent(Ok(
+            json!({"sent": ["ff".repeat(48)], "waits_for_room": true}),
+        )));
+        assert!(shows(&w, "Waiting to send") && !shows(&w, "Payment sent"));
+        draw(&w, "sent-waiting");
+    }
     /// The review shows the address in the form it was typed, says whether it was paid
     /// before, and warns about one made to look like another.
     #[test]
@@ -2500,6 +2729,8 @@ mod tests {
             assert!(!shows(&w, &other[other.len() - 4..]));
         }
     }
+    /// Several wallets on one computer: each has its own folder, words and password, none
+    /// opens with another's, and adding one leaves the others' files as they were.
     #[test]
     fn wallets_stand_alone() {
         let _turn = one_password();
