@@ -9,7 +9,7 @@ mod rings;
 mod style;
 
 use frith_core::{
-    wallet::{Address, Kind, Secrets, Short},
+    wallet::{Address, Error as PayError, Kind, Secrets, Short},
     words,
 };
 use frith_node::cli;
@@ -136,6 +136,9 @@ enum Msg {
     Amount(String),
     Review,
     Previewed(Answer),
+    /// Joins received amounts that are too small for the payment typed in.
+    Join,
+    Joined(Answer),
     Change,
     Send,
     Sent(Answer),
@@ -143,6 +146,13 @@ enum Msg {
     Copy(&'static str),
     Publish,
     Published(Answer),
+}
+
+/// Received amounts being paid together, step by step, for a payment of `amount`.
+struct Joining {
+    amount: String,
+    /// The node has shown the last step on its way.
+    under_way: bool,
 }
 
 struct Wallet {
@@ -192,6 +202,9 @@ struct Wallet {
     to: String,
     amount: String,
     preview: Option<Value>,
+    /// The payment typed in needs more received amounts than one payment can spend.
+    pieces: bool,
+    joining: Option<Joining>,
     sent: Option<String>,
     /// The payment just made waits here, because the network is full.
     held: bool,
@@ -420,6 +433,8 @@ impl Wallet {
             to: String::new(),
             amount: String::new(),
             preview: None,
+            pieces: false,
+            joining: None,
             sent: None,
             held: false,
             address: String::new(),
@@ -800,7 +815,17 @@ impl Wallet {
                 }
                 return Task::batch(tasks);
             }
-            Msg::Status(Ok(v)) => self.status = Some(v),
+            Msg::Status(Ok(v)) => {
+                let moving = number(&v, "moving") > 0;
+                self.status = Some(v);
+                if let Some(j) = self.joining.as_mut().filter(|_| !self.busy) {
+                    j.under_way |= moving;
+                    // The last step is in a block: the next one can spend what it made.
+                    if j.under_way && !moving {
+                        return self.join();
+                    }
+                }
+            }
             Msg::Status(Err(_)) => {}
             Msg::Received(Ok(Value::Array(mut list))) => {
                 list.retain(|r| r["kind"] != "change");
@@ -863,6 +888,7 @@ impl Wallet {
                     return Task::none();
                 }
                 self.error = None;
+                self.pieces = false;
                 self.busy = true;
                 return ask(&self.dir, &["pay", &to, &amount], Msg::Previewed);
             }
@@ -870,7 +896,34 @@ impl Wallet {
                 self.busy = false;
                 match r {
                     Ok(v) => self.preview = Some(v),
-                    Err(e) => self.error = Some(sentence(&e)),
+                    Err(e) => {
+                        self.pieces = e == PayError::Pieces.to_string();
+                        self.error = Some(sentence(&e));
+                    }
+                }
+            }
+            Msg::Join => {
+                let amount = self.amount.trim().to_string();
+                self.joining = Some(Joining {
+                    amount,
+                    under_way: false,
+                });
+                return self.join();
+            }
+            Msg::Joined(r) => {
+                self.busy = false;
+                match r {
+                    Ok(v) if v["sent"].as_array().is_none_or(Vec::is_empty) => {
+                        let done = self.joining.take();
+                        if done.is_some_and(|j| j.amount == self.amount.trim()) {
+                            return self.update(Msg::Review);
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        self.joining = None;
+                        self.error = Some(sentence(&e));
+                    }
                 }
             }
             Msg::Change => {
@@ -923,6 +976,18 @@ impl Wallet {
             }
         }
         Task::none()
+    }
+
+    /// The next step of joining coins for the payment typed in.
+    fn join(&mut self) -> Task<Msg> {
+        let Some(j) = &mut self.joining else {
+            return Task::none();
+        };
+        j.under_way = false;
+        self.error = None;
+        self.pieces = false;
+        self.busy = true;
+        ask(&self.dir, &["join", &j.amount], Msg::Joined)
     }
 
     fn view(&self) -> Element<'_, Msg> {
@@ -1643,6 +1708,25 @@ impl Wallet {
             .font(MONO)
             .padding(10)
             .style(input);
+        let pieces: Element<'_, Msg> = match (&self.joining, self.pieces) {
+            (Some(_), _) => text("The payment comes up for review once blocks have joined them.")
+                .size(BODY)
+                .color(SLATE_SOFT)
+                .into(),
+            (_, true) => row![
+                button(text("Join coins").size(BODY))
+                    .padding([4, 12])
+                    .style(secondary)
+                    .on_press_maybe((!self.busy).then_some(Msg::Join)),
+                text("Each step costs the network fee.")
+                    .size(BODY)
+                    .color(SLATE_SOFT),
+            ]
+            .spacing(14)
+            .align_y(iced::Alignment::Center)
+            .into(),
+            _ => Space::new().into(),
+        };
         let amount = text_input("0.00000000", &self.amount)
             .id("amount")
             .on_input(Msg::Amount)
@@ -1666,15 +1750,16 @@ impl Wallet {
             .spacing(14)
             .align_y(iced::Alignment::Center),
             Space::new().height(6),
-            button(text(if self.busy {
-                "Checking"
-            } else {
-                "Review payment"
+            button(text(match (&self.joining, self.busy) {
+                (Some(_), _) => "Joining coins",
+                (_, true) => "Checking",
+                _ => "Review payment",
             }))
             .padding([8, 18])
             .style(primary)
-            .on_press_maybe((!self.busy).then_some(Msg::Review)),
+            .on_press_maybe((!self.busy && self.joining.is_none()).then_some(Msg::Review)),
             self.error_line(),
+            pieces,
         ]
         .spacing(10)
         .into()
@@ -2142,6 +2227,55 @@ mod tests {
         ];
         w.paid = vec![json!({"amount": 50_000_000, "height": 131, "fee": 1_000_000, "tx": "ab"})];
         w
+    }
+
+    /// A payment that needs many small amounts: they are joined block by block, and then the
+    /// payment comes up for review by itself.
+    #[test]
+    fn small_amounts_are_joined_and_then_the_payment_is_shown() {
+        let mut w = opened();
+        w.page = Page::Send;
+        let address = w.address.clone();
+        fill(&mut w, "to", &address);
+        fill(&mut w, "amount", "50");
+        press(&mut w, "Review payment");
+        let _ = w.update(Msg::Previewed(Err("not enough coins".into())));
+        assert!(!w.pieces, "joining is no help when the coins are not there");
+        let _ = w.update(Msg::Previewed(Err(PayError::Pieces.to_string())));
+        assert!(w.pieces && !w.busy);
+        draw(&w, "pieces");
+        assert!(!press(&mut w, "Join coins").is_empty() && w.busy);
+        let step = |w: &mut Wallet, moving: u64| {
+            let mut s = opened().status.unwrap();
+            s["moving"] = moving.into();
+            let _ = w.update(Msg::Status(Ok(s)));
+        };
+        step(&mut w, 0);
+        let _ = w.update(Msg::Joined(Ok(json!({"sent": ["aa", "bb"], "left": 0}))));
+        step(&mut w, 0);
+        assert!(
+            !w.busy,
+            "a status from before the step does not start another"
+        );
+        draw(&w, "joining");
+        step(&mut w, 40);
+        assert!(!w.busy && w.joining.is_some());
+        step(&mut w, 0);
+        assert!(w.busy, "the next step");
+        let _ = w.update(Msg::Joined(Ok(json!({"sent": [], "left": 0}))));
+        assert!(
+            w.joining.is_none() && w.busy,
+            "the payment is reviewed again"
+        );
+        // Another amount typed meanwhile is left alone, and a failed step ends it.
+        w.busy = false;
+        let _ = w.update(Msg::Join);
+        w.amount = "7".into();
+        let _ = w.update(Msg::Joined(Ok(json!({"sent": [], "left": 0}))));
+        assert!(w.joining.is_none() && !w.busy);
+        let _ = w.update(Msg::Join);
+        let _ = w.update(Msg::Joined(Err("not enough".into())));
+        assert!(w.joining.is_none() && !w.busy && w.error.is_some());
     }
 
     #[test]

@@ -35,22 +35,43 @@ a block. It is 0.001 coin. When the network is busy the wallet offers more by it
 0.05. You can pay more to go first, and speed up a payment that is still waiting. Speeding up
 never pays twice.
 
+**Many small amounts.** One payment can spend two received amounts. If yours needs more, as it may
+after mining, the wallet offers "Join coins". It pays your coins together inside your wallet, block
+by block, and then shows your payment for review. Each step costs the network fee.
+
 ## Get paid
 
 Copy your address from "Receive". The full address is long. Publish it once, for a small fee, to
 get a short one.
 
-A new payment shows how many blocks it has. It is final after ten or more.
+A new payment shows how many blocks it has. It is final after ten, or more for a large amount.
+Then undoing it would cost far more than it is worth.
 
 ## Restore a wallet
 
 Choose "Restore from secret words". The first four letters of each word are enough.
 
+You can add a passphrase of your own to the words when you make a wallet. Both are then needed to
+restore it. Nobody can recover a forgotten one.
+
+## Several wallets
+
+Press "Wallets", then "Add a wallet". Each one has its own words and password. The wallets share
+nothing, and nobody can tell that they belong to one person.
+
 ## Exchange wallet
 
 Exchanges only accept deposits from an exchange wallet. Tick "Exchange wallet" when you make
-one; it can't be changed later. Only the exchange you pay sees which wallet sent the coins. Keep
-your savings in an ordinary wallet.
+one; it can't be changed later. It can pay any exchange, and only the exchange you pay sees which
+wallet sent the coins. Move coins there from your ordinary wallet with a normal payment, and keep
+your savings in the ordinary one.
+
+An exchange may ask to see all payments of your exchange wallet. The wallet shows you what will be
+shared and makes a file that only this exchange can read. It can't spend your coins with it.
+
+## Where Tor is blocked
+
+The wallet tries bridges by itself. To use your own, add them to `bridges.txt`, one per line.
 
 ## Files
 
