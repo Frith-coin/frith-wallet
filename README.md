@@ -131,6 +131,11 @@ A disguise makes Tor harder to recognize, not impossible.
 
 Your wallet is `wallet.key` in `%APPDATA%\Frith` or `~/.frith`, encrypted with your password.
 
+## Update
+
+Close the wallet and copy the files of the new download over the old ones. Your coins, address, words
+and password stay the same. If you added lines to `bridges.txt`, keep your copy.
+
 ## Report a problem
 
 Open an [issue](https://github.com/Frith-coin/frith-wallet/issues). Say what you did, what happened and
