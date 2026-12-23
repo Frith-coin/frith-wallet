@@ -57,6 +57,13 @@ your savings in an ordinary wallet.
 Your wallet is `wallet.key` in `%APPDATA%\Frith` or `~/.frith`, encrypted with your password. On
 the test network the folder is `Frith-test` or `.frith-test`.
 
+## Report a problem
+
+Open an [issue](https://github.com/Frith-coin/frith-wallet/issues). Say what you did, what happened and
+which system you use. Never post your secret words, your password, `wallet.key` or a `.seed`
+file. Report security problems privately, on the
+[Security](https://github.com/Frith-coin/frith-wallet/security) tab.
+
 ## Build
 
 ```sh
