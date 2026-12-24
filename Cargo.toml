@@ -1,6 +1,6 @@
 [package]
 name = "frith-wallet"
-version = "0.1.2"
+version = "0.1.3"
 edition = "2024"
 rust-version = "1.93"
 license = "MIT"
@@ -8,9 +8,9 @@ publish = false
 description = "Desktop wallet for Frith that syncs from other nodes"
 
 [dependencies]
-frith-core = { git = "https://github.com/Frith-coin/frith-node", rev = "b465483a6409b717f85767b462c5db02f718ffc5" }
-frith-node = { git = "https://github.com/Frith-coin/frith-node", rev = "b465483a6409b717f85767b462c5db02f718ffc5" }
-frith-sdk = { git = "https://github.com/Frith-coin/frith-sdk", rev = "cfdb83e4fb18fc4ccb9a1f88ff9fa5ab16465139" }
+frith-core = { git = "https://github.com/Frith-coin/frith-node", rev = "4a67c406772e8bd040b27da7350e92ddbc1c0053" }
+frith-node = { git = "https://github.com/Frith-coin/frith-node", rev = "4a67c406772e8bd040b27da7350e92ddbc1c0053" }
+frith-sdk = { git = "https://github.com/Frith-coin/frith-sdk", rev = "2f20cf4b44fc60f36fb82e550a63dd3051bdaf31" }
 iced = { version = "0.14.0", features = ["canvas", "tokio"] }
 serde_json = "=1.0.157"
 tokio = { version = "1.55", features = ["rt-multi-thread"] }
