@@ -112,7 +112,8 @@ enum Msg {
     Shown(Result<Vec<&'static str>, String>),
     HideWords,
     Unlock,
-    Unlocked(Result<(), String>),
+    /// The address of the wallet that opened.
+    Unlocked(Result<String, String>),
     CheckAgain,
     SetAside,
     OpenFolder,
@@ -151,9 +152,13 @@ enum Msg {
 /// Received amounts being paid together, step by step, for a payment of `amount`.
 struct Joining {
     amount: String,
+    /// The chain's height when the last step was sent, if the node said.
+    height: Option<u64>,
     /// The node has shown the last step on its way.
     under_way: bool,
 }
+/// Status questions in a row without an answer after which the wallet says so.
+const SILENT: u32 = 3;
 
 struct Wallet {
     /// The data folder: the main wallet's own, with the others under `wallets` in it.
@@ -192,6 +197,8 @@ struct Wallet {
     started: Instant,
     ticks: u64,
     status: Option<Value>,
+    /// Status questions in a row that the node did not answer.
+    silent: u32,
     /// Payments to this wallet, newest first; its own change is left out.
     received: Vec<Value>,
     /// Payments it made, newest first.
@@ -277,6 +284,11 @@ fn sentence(e: &str) -> String {
         s.push('.');
     }
     s
+}
+
+/// What the node adds to an answer when a payment went out but its record was not saved.
+fn warning(v: &Value) -> Option<String> {
+    v["warning"].as_str().map(sentence)
 }
 
 /// The words in four numbered columns, read across, as on a sheet of paper.
@@ -426,6 +438,7 @@ impl Wallet {
             started: Instant::now(),
             ticks: 0,
             status: None,
+            silent: 0,
             received: vec![],
             paid: vec![],
             sending: vec![],
@@ -547,7 +560,11 @@ impl Wallet {
         self.repeat.clear();
         self.bring_network();
         self.wallets = wallets_in(&self.root);
-        self.address = std::fs::read_to_string(self.dir.join("address.txt")).unwrap_or_default();
+        // Making or restoring a wallet has just written it; an opened one gives its own.
+        if self.address.is_empty() {
+            let file = self.dir.join("address.txt");
+            self.address = std::fs::read_to_string(file).unwrap_or_default();
+        }
         self.started = Instant::now();
         self.stage = Stage::Main;
         start_node(self.dir.clone(), self.stopped.clone());
@@ -760,8 +777,9 @@ impl Wallet {
             Msg::Shown(r) => {
                 self.busy = false;
                 match r {
+                    // Not once the person has gone to another page.
                     Ok(words) => {
-                        self.shown = Some(words);
+                        self.shown = (self.page == Page::Network).then_some(words);
                         self.error = None;
                     }
                     Err(e) => self.error = Some(e),
@@ -778,9 +796,11 @@ impl Wallet {
                         tokio::task::spawn_blocking(move || {
                             let bytes = std::fs::read(&file).map_err(|e| e.to_string())?;
                             let opened = Secrets::unlock(&bytes, password.as_bytes());
-                            opened.map(drop).ok_or_else(|| {
+                            let opened = opened.ok_or_else(|| {
                                 "Wrong password, or the wallet file is damaged.".to_string()
-                            })
+                            })?;
+                            let address = opened.address().map_err(|e| e.to_string())?;
+                            Ok(address.to_string())
                         })
                         .await
                         .map_err(|e| e.to_string())?
@@ -791,7 +811,10 @@ impl Wallet {
             Msg::Unlocked(r) => {
                 self.busy = false;
                 match r {
-                    Ok(()) => self.begin(),
+                    Ok(address) => {
+                        self.address = address;
+                        self.begin();
+                    }
                     Err(e) => self.error = Some(e),
                 }
             }
@@ -806,9 +829,13 @@ impl Wallet {
                     tasks.push(ask(&self.dir, &["sent", "0"], Msg::Paid));
                     tasks.push(ask(&self.dir, &["sending"], Msg::Sending));
                 }
-                if self.published != Some(true)
-                    && self.status.is_some()
-                    && self.ticks % 10 == 1
+                // Once published it is asked rarely: a change of branch can undo it.
+                let pause = match self.published {
+                    Some(true) => 200,
+                    _ => 10,
+                };
+                if self.status.is_some()
+                    && self.ticks % pause == 1
                     && let Some(s) = self.short()
                 {
                     tasks.push(ask(&self.dir, &["validate", &s], Msg::Listed));
@@ -816,17 +843,20 @@ impl Wallet {
                 return Task::batch(tasks);
             }
             Msg::Status(Ok(v)) => {
-                let moving = number(&v, "moving") > 0;
+                let (moving, height) = (number(&v, "moving") > 0, number(&v, "height"));
                 self.status = Some(v);
+                self.silent = 0;
                 if let Some(j) = self.joining.as_mut().filter(|_| !self.busy) {
                     j.under_way |= moving;
-                    // The last step is in a block: the next one can spend what it made.
-                    if j.under_way && !moving {
+                    // The last step is in a block, which may have come between two looks:
+                    // the next step can spend what it made.
+                    let taken = j.under_way || j.height.is_some_and(|h| height > h);
+                    if taken && !moving {
                         return self.join();
                     }
                 }
             }
-            Msg::Status(Err(_)) => {}
+            Msg::Status(Err(_)) => self.silent = self.silent.saturating_add(1),
             Msg::Received(Ok(Value::Array(mut list))) => {
                 list.retain(|r| r["kind"] != "change");
                 list.sort_by_key(|r| std::cmp::Reverse(number(r, "height")));
@@ -871,6 +901,7 @@ impl Wallet {
             Msg::Published(Ok(v)) => {
                 // A preview of publishing the address, from the Publish button.
                 self.preview = Some(v);
+                self.sent = None;
                 self.page = Page::Send;
             }
             Msg::Published(Err(e)) => self.error = Some(e),
@@ -878,6 +909,8 @@ impl Wallet {
                 self.page = p;
                 self.error = None;
                 self.copied = None;
+                self.shown = None;
+                self.reveal.clear();
             }
             Msg::To(t) => self.to = t,
             Msg::Amount(a) => self.amount = a,
@@ -906,6 +939,7 @@ impl Wallet {
                 let amount = self.amount.trim().to_string();
                 self.joining = Some(Joining {
                     amount,
+                    height: None,
                     under_way: false,
                 });
                 return self.join();
@@ -919,7 +953,12 @@ impl Wallet {
                             return self.update(Msg::Review);
                         }
                     }
-                    Ok(_) => {}
+                    Ok(v) => {
+                        self.error = warning(&v);
+                        if let Some(j) = &mut self.joining {
+                            j.height = v["height"].as_u64();
+                        }
+                    }
                     Err(e) => {
                         self.joining = None;
                         self.error = Some(sentence(&e));
@@ -950,6 +989,7 @@ impl Wallet {
                     Ok(v) => {
                         self.sent = Some(v["sent"][0].as_str().unwrap_or("").to_string());
                         self.held = v["waits_for_room"].as_bool() == Some(true);
+                        self.error = warning(&v);
                         // It may have paid another exchange than the file was made for.
                         self.shared = None;
                         self.preview = None;
@@ -959,16 +999,19 @@ impl Wallet {
             }
             Msg::NewPayment => {
                 self.sent = None;
+                self.error = None;
                 self.to.clear();
                 self.amount.clear();
             }
             Msg::Copy(which) => {
-                self.copied = Some(which);
                 let content = match which {
                     "short" => self.short().unwrap_or_default(),
                     _ => self.address.trim().to_string(),
                 };
-                return iced::clipboard::write(content);
+                if !content.is_empty() {
+                    self.copied = Some(which);
+                    return iced::clipboard::write(content);
+                }
             }
             Msg::Publish => {
                 self.error = None;
@@ -983,7 +1026,7 @@ impl Wallet {
         let Some(j) = &mut self.joining else {
             return Task::none();
         };
-        j.under_way = false;
+        (j.height, j.under_way) = (None, false);
         self.error = None;
         self.pieces = false;
         self.busy = true;
@@ -1378,6 +1421,9 @@ impl Wallet {
         };
         match &self.status {
             None => format!("Connecting to Tor, {} s", self.started.elapsed().as_secs()),
+            Some(s) if self.silent >= SILENT => {
+                format!("The node does not answer\nBlock {}", number(s, "height"))
+            }
             Some(s) if s["synced"].as_bool() == Some(true) => {
                 format!("Up to date at block {}\n{}", number(s, "height"), peers(s))
             }
@@ -1523,13 +1569,9 @@ impl Wallet {
                 None => "Payment".to_string(),
             },
         };
-        let needed = number(r, "advised_depth").clamp(1, 16);
+        let (grown, needed) = rings::steps(number(r, "depth"), number(r, "advised_depth"));
         let settled = r["final"].as_bool() == Some(true);
-        let depth = if settled {
-            needed
-        } else {
-            number(r, "depth").min(needed)
-        };
+        let depth = if settled { needed } else { grown };
         let (state, color) = if r["held_by_competing_branch"].as_bool() == Some(true) {
             ("Held by a competing branch".to_string(), OCHRE)
         } else if settled {
@@ -1690,6 +1732,7 @@ impl Wallet {
                     .font(MONO)
                     .size(SMALL)
                     .color(SLATE_SOFT),
+                self.error_line(),
                 button(text("New payment"))
                     .padding([8, 18])
                     .style(primary)
@@ -2005,7 +2048,9 @@ impl Wallet {
                 format!(
                     "{}, {}",
                     number(s, "height"),
-                    if s["synced"].as_bool() == Some(true) {
+                    if self.silent >= SILENT {
+                        "the node does not answer"
+                    } else if s["synced"].as_bool() == Some(true) {
                         "up to date"
                     } else {
                         "catching up"
@@ -2262,6 +2307,15 @@ mod tests {
         assert!(!w.busy && w.joining.is_some());
         step(&mut w, 0);
         assert!(w.busy, "the next step");
+        let next = json!({"sent": ["cc"], "left": 0, "height": 134, "warning": "disk full"});
+        let _ = w.update(Msg::Joined(Ok(next)));
+        assert_eq!(w.error.as_deref(), Some("Disk full."));
+        step(&mut w, 0);
+        assert!(!w.busy, "no block since that step");
+        let mut later = opened().status.unwrap();
+        later["height"] = 135.into();
+        let _ = w.update(Msg::Status(Ok(later)));
+        assert!(w.busy, "a block took it between two looks");
         let _ = w.update(Msg::Joined(Ok(json!({"sent": [], "left": 0}))));
         assert!(
             w.joining.is_none() && w.busy,
@@ -2276,6 +2330,61 @@ mod tests {
         let _ = w.update(Msg::Join);
         let _ = w.update(Msg::Joined(Err("not enough".into())));
         assert!(w.joining.is_none() && !w.busy && w.error.is_some());
+    }
+
+    /// What was true earlier is not shown as if it still were.
+    #[test]
+    fn a_silent_node_and_a_left_page_are_noticed() {
+        let mut w = opened();
+        for _ in 1..SILENT {
+            let _ = w.update(Msg::Status(Err("no answer".into())));
+        }
+        assert!(w.sync_line().starts_with("Up to date"));
+        let _ = w.update(Msg::Status(Err("no answer".into())));
+        assert!(w.sync_line().starts_with("The node does not answer"));
+        w.page = Page::Network;
+        draw(&w, "network-silent");
+        let _ = w.update(Msg::Status(Ok(opened().status.unwrap())));
+        assert!(w.sync_line().starts_with("Up to date"));
+
+        w.shown = Secrets::generate().words();
+        w.reveal = "a typed password".into();
+        let _ = w.update(Msg::Go(Page::Overview));
+        assert!(w.shown.is_none() && w.reveal.is_empty());
+        let _ = w.update(Msg::Shown(Ok(vec!["zoo"])));
+        assert!(w.shown.is_none(), "they were asked for on another page");
+
+        let _ = w.update(Msg::Sent(Ok(
+            json!({"sent": ["ab"], "warning": "not saved"}),
+        )));
+        assert_eq!(w.error.as_deref(), Some("Not saved."));
+        w.page = Page::Send;
+        draw(&w, "sent-warning");
+        let _ = w.update(Msg::Published(Ok(json!({"code": "6be41662", "fee": 1}))));
+        assert!(w.sent.is_none() && w.preview.is_some(), "shown for review");
+
+        w.address.clear();
+        let _ = w.update(Msg::Copy("full"));
+        assert!(w.copied.is_none(), "there is nothing to copy");
+    }
+
+    /// The address shown is the opened wallet's, whatever file lies beside it.
+    #[test]
+    fn the_address_comes_from_the_wallet_itself() {
+        let _turn = one_password();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let dir = folder("own-address", true);
+        let (secrets, other) = (Secrets::generate(), Secrets::generate());
+        let locked = secrets.lock(b"address test password").unwrap();
+        std::fs::write(dir.join(cli::WALLET), locked).unwrap();
+        let other = other.address().unwrap().to_string();
+        std::fs::write(dir.join("address.txt"), other).unwrap();
+        let mut w = Wallet::at(dir);
+        fill(&mut w, "unlock", "address test password");
+        let tasks = press(&mut w, "Unlock");
+        run(&mut w, tasks, &rt);
+        assert!(matches!(w.stage, Stage::Main), "{:?}", w.error);
+        assert_eq!(w.address, secrets.address().unwrap().to_string());
     }
 
     #[test]
