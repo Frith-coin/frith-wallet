@@ -11,6 +11,13 @@ pub struct Rings {
     pub needed: u64,
 }
 
+/// `depth` of `needed` blocks as steps of at most 16, the last taken only with the last block.
+pub fn steps(depth: u64, needed: u64) -> (u64, u64) {
+    let needed = needed.max(1);
+    let all = needed.min(16);
+    (depth.min(needed) * all / needed, all)
+}
+
 /// A closed ring of radius `r`, its edge moved in and out by up to `amp` so no two look
 /// alike; `amp` stays below half the gap, so rings never cross.
 fn ring(center: Point, r: f32, amp: f32, seed: f32) -> Path {
@@ -43,13 +50,13 @@ impl<Message> canvas::Program<Message> for Rings {
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
         let center = frame.center();
-        let needed = self.needed.clamp(1, 16);
+        let (depth, needed) = steps(self.depth, self.needed);
         let outer = bounds.width.min(bounds.height) / 2.0 - 6.0;
         let step = (outer - 8.0) / needed as f32;
         frame.fill(&Path::circle(center, 5.0), LICHEN);
         for i in 0..needed {
             let r = 8.0 + step * (i as f32 + 1.0);
-            let grown = i < self.depth;
+            let grown = i < depth;
             let stroke = match grown {
                 true => Stroke::default()
                     .with_color(LICHEN)
